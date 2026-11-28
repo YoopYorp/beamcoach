@@ -11,6 +11,7 @@ It runs as a single Windows app, `BeamCoach.exe`, that **updates itself**.
 2. It installs itself to `%LOCALAPPDATA%\BeamCoach\app`, adds **BeamCoach** to your Desktop and Start menu, and opens. From then on, start it from the shortcut. You can delete the downloaded copy.
 3. In BeamNG, go to **Options > Other > Protocols**, enable **OutGauge UDP** (IP `127.0.0.1`, port `4444`) and **MotionSim UDP** (IP `127.0.0.1`, port `4123`).
 4. Add your Claude API key in **Settings**. Get one at platform.claude.com, under API keys.
+5. BeamCoach installs its own **BeamCoach Telemetry** mod into BeamNG's `mods/unpacked` folder the first time it starts, and keeps it updated. Restart BeamNG once after that. The **Detail** light in the top bar goes green when it's sending.
 
 Closing the BeamCoach window quits it.
 
@@ -56,9 +57,22 @@ Tune the car in BeamNG and **save the config** (Vehicle Config > Save & Load), t
 - **Oversteer in / out**: oversteer moments before and after the apex
 - **To best**: time lost or gained against your best lap
 
+### Detailed telemetry (the BeamCoach Telemetry mod)
+
+BeamNG's standard protocols don't send steering, tyre or suspension data, so BeamCoach ships a small vehicle Lua mod (`beamng_mod/`) that streams it on UDP port 4125 at 50 Hz, only for the car you're driving:
+
+- exact steering-wheel angle and raw throttle, brake and clutch pedal positions
+- true lateral and longitudinal g from the car's accelerometer, roll and pitch rates
+- per wheel: slip ratio (lockups, wheelspin), slip angle, suspension position, road-wheel angle, and tyre load and temperature when the game exposes them
+- engine torque, load and boost
+
+From that, every corner gets steering corrections and countersteer, understeer/oversteer balance (front minus rear slip angle), lockups and wheelspin by wheel, clutch use and neutral coasting, roll split front/rear, dive under braking, and a 4 Hz trace of the inputs that goes to the coach.
+
+The mod also reports which values your game version and car expose. That list is saved to `beamng_fields.json` in the data folder. To remove the mod, delete `mods/unpacked/beamcoach_telemetry` in your BeamNG user folder.
+
 ### Limits
 
-BeamNG's standard protocols don't send steering angle, tyre data or wheel speeds, so understeer can only be inferred. Lateral g comes from the car's path. Live lap times can be a few hundredths off BeamNG's own timer.
+Without the mod, understeer can only be inferred and lateral g comes from the car's path. Slip angles are worked out from wheel hub movement at 50 Hz, so they're best for comparing front against rear rather than as exact tyre-model values. Live lap times can be a few hundredths off BeamNG's own timer.
 
 ## How releases work (for development)
 
@@ -72,4 +86,6 @@ Files:
 - `webapp.py`: the dashboard server
 - `beamcoach.py`: lap and corner analysis
 - `tune.py`: reads BeamNG configs
+- `modinstall.py`: installs and updates the BeamNG mod
+- `beamng_mod/`: the BeamCoach Telemetry mod (vehicle Lua)
 - `web/`: the dashboard UI

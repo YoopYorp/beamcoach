@@ -49,7 +49,7 @@ import urllib.request
 from collections import namedtuple
 from datetime import datetime
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("BEAMCOACH_DATA", HERE)
 CONFIG_PATH = os.path.join(DATA_DIR, "beamcoach_config.json")
@@ -61,6 +61,7 @@ API_URL = os.environ.get("BEAMCOACH_API_URL", "https://api.anthropic.com/v1/mess
 DEFAULT_CONFIG = {
     "listen_ip": "127.0.0.1",
     "ports": [4444, 4123],
+    "ext_port": 4125,                      # BeamCoach Telemetry mod (detailed data)
     "sample_hz": 50,
     "anthropic_api_key": "",
     "model": "claude-sonnet-5-5",          # console app / fallback
@@ -101,9 +102,26 @@ MOTIONSIM = struct.Struct("<4s21f")
 
 DL_SHIFT, DL_HANDBRAKE, DL_TC, DL_ABS = 1, 4, 16, 1024
 
-FIELDS = ("t", "x", "y", "z", "vx", "vy", "vz", "speed", "rpm", "gear",
-          "throttle", "brake", "clutch", "abs", "tc", "hbrake", "shift", "yawrate")
-Sample = namedtuple("Sample", FIELDS)
+BASE_FIELDS = ("t", "x", "y", "z", "vx", "vy", "vz", "speed", "rpm", "gear",
+               "throttle", "brake", "clutch", "abs", "tc", "hbrake", "shift", "yawrate")
+WHEELS = ("fl", "fr", "rl", "rr")
+# Detailed channels from the BeamCoach Telemetry mod (NaN when the mod isn't sending).
+# sr = slip ratio, sa = slip angle (deg), sus = hub height in the body frame (m),
+# ang = road-wheel angle (deg), ld = tyre load (game units), tt = tyre temperature (C)
+EXT_FIELDS = ("ext", "steer_in", "steer_deg", "thr_in", "brk_in", "clu_in", "boost", "eng_load", "eng_trq",
+              "gx", "gy", "gz", "rollrate", "pitchrate") + tuple(
+    f"{k}_{w}" for k in ("sr", "sa", "sus", "ang", "ld", "tt") for w in WHEELS)
+FIELDS = BASE_FIELDS + EXT_FIELDS
+NAN = float("nan")
+Sample = namedtuple("Sample", FIELDS, defaults=(0,) + (NAN,) * (len(EXT_FIELDS) - 1))
+
+# mod packet key -> sample field
+EXT_KEYS = {"si": "steer_in", "sd": "steer_deg", "ti": "thr_in", "bi": "brk_in", "ci": "clu_in",
+            "boost": "boost", "eload": "eng_load", "etq": "eng_trq", "gx": "gx", "gy": "gy", "gz": "gz",
+            "rr": "rollrate", "pr": "pitchrate"}
+for _k in ("sr", "sa", "sus", "ang", "ld", "tt"):
+    for _w in WHEELS:
+        EXT_KEYS[f"{_k}_{_w}"] = f"{_k}_{_w}"
 
 
 def parse_outgauge(data):
@@ -122,6 +140,24 @@ def parse_outgauge(data):
         "hbrake": 1 if show & DL_HANDBRAKE else 0,
         "shift": 1 if show & DL_SHIFT else 0,
     }
+
+
+def parse_ext(data):
+    """BeamCoach Telemetry mod packet: b"BCT1" + flat JSON."""
+    try:
+        raw = json.loads(data[4:].decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    out = {"_gear_index": raw.get("gi"), "_brake_out": raw.get("b"), "_thr_out": raw.get("t")}
+    for k, f in EXT_KEYS.items():
+        v = raw.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[f] = float(v)
+    return out
+
+
+def isnum(v):
+    return v is not None and v == v
 
 
 def parse_motionsim(data):
@@ -233,7 +269,7 @@ class Session:
             prev = self.samples[-1] if idx else None
             self.samples.append(s)
             if self._writer:
-                self._writer.writerow([round(v, 5) if isinstance(v, float) else v for v in s])
+                self._writer.writerow([("" if v != v else round(v, 5)) if isinstance(v, float) else v for v in s])
                 if s.t - self._last_flush > 2:
                     self._fh.flush()
                     self._last_flush = s.t
@@ -327,11 +363,18 @@ class Session:
         sess = cls(cfg, path=path, record=False)
         with open(path, newline="", encoding="utf-8") as fh:
             rd = csv.reader(fh)
-            next(rd)
+            header = next(rd)
+            cols = [(i, name) for i, name in enumerate(header) if name in FIELDS]
             for row in rd:
-                vals = [float(v) for v in row]
-                vals[FIELDS.index("gear")] = int(vals[FIELDS.index("gear")])
-                sess.samples.append(Sample(*vals))
+                vals = {}
+                for i, name in cols:
+                    v = row[i] if i < len(row) else ""
+                    vals[name] = float(v) if v not in ("", "nan") else NAN
+                if "gear" in vals:
+                    vals["gear"] = int(vals["gear"]) if vals["gear"] == vals["gear"] else 0
+                if not isnum(vals.get("ext", NAN)):
+                    vals["ext"] = 0
+                sess.samples.append(Sample(**vals))
         meta_path = path[:-4] + ".json"
         if os.path.exists(meta_path):
             with open(meta_path, encoding="utf-8") as fh:
@@ -344,6 +387,18 @@ class Session:
 
 
 # ----------------------------------------------------------------- receiver --
+DISCOVERY_PATH = os.path.join(DATA_DIR, "beamng_fields.json")
+
+
+def save_discovery(raw):
+    """The mod reports which values this game version and car expose. Kept for diagnosing and extending."""
+    try:
+        info = json.loads(raw.decode("utf-8", "replace"))
+        info["received"] = datetime.now().isoformat(timespec="seconds")
+        with open(DISCOVERY_PATH, "w", encoding="utf-8") as fh:
+            json.dump(info, fh, indent=1)
+    except (ValueError, OSError) as e:
+        log(f"[telemetry] couldn't save field list: {e}")
 class Receiver(threading.Thread):
     def __init__(self, cfg, session, on_lap):
         super().__init__(daemon=True)
@@ -355,6 +410,8 @@ class Receiver(threading.Thread):
         self.t0 = time.monotonic()
         self.last_emit = 0.0
         self.period = 1.0 / cfg["sample_hz"]
+        self.ext = None
+        self.ext_seen = 0.0
         self.socks = []
         for port in cfg["ports"]:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -362,6 +419,16 @@ class Receiver(threading.Thread):
             s.bind((cfg["listen_ip"], int(port)))
             s.setblocking(False)
             self.socks.append(s)
+        ext_port = cfg.get("ext_port")
+        if ext_port and int(ext_port) not in [int(p) for p in cfg["ports"]]:
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((cfg["listen_ip"], int(ext_port)))
+                s.setblocking(False)
+                self.socks.append(s)
+            except OSError as e:     # detailed data is optional; the basic feeds still work
+                log(f"[telemetry] couldn't open port {ext_port} for the BeamCoach mod: {e}")
 
     def run(self):
         while not self.stop.is_set():
@@ -381,6 +448,14 @@ class Receiver(threading.Thread):
 
     def handle(self, data):
         now = time.monotonic()
+        if data[:4] == b"BCT1":
+            ext = parse_ext(data)
+            if ext:
+                self.ext, self.ext_seen = ext, now
+            return
+        if data[:4] == b"BCD1":
+            save_discovery(data[4:])
+            return
         if data[:4] == b"BNG1":
             ms = parse_motionsim(data)
             if ms:
@@ -397,7 +472,11 @@ class Receiver(threading.Thread):
         ms = self.ms
         og = self.og if self.og and now - self.og_seen < 1.0 else None
         speed = math.sqrt(ms["vx"] ** 2 + ms["vy"] ** 2 + ms["vz"] ** 2)
-        s = Sample(
+        ext = self.ext if self.ext and now - self.ext_seen < 0.5 else None
+        extra = {k: v for k, v in ext.items() if not k.startswith("_")} if ext else {}
+        if ext:
+            extra["ext"] = 1
+        s = Sample(**extra,
             t=now - self.t0, x=ms["x"], y=ms["y"], z=ms["z"],
             vx=ms["vx"], vy=ms["vy"], vz=ms["vz"], speed=speed,
             rpm=og["rpm"] if og else 0.0, gear=og["gear"] if og else 0,
@@ -412,6 +491,9 @@ class Receiver(threading.Thread):
     def status(self):
         now = time.monotonic()
         return (now - self.og_seen < 2.0, now - self.ms_seen < 2.0)
+
+    def ext_status(self):
+        return time.monotonic() - self.ext_seen < 2.0
 
     def close(self):
         self.stop.set()
@@ -456,13 +538,16 @@ def derive(samples):
     w = max(1, round(0.25 / dt))
     lat = smooth([sph[i] * cr[i] / G for i in range(n)], w)
     lon = smooth(lon, w)
-    return {
+    out = {
         "n": n, "dt": dt, "t": t, "sp": sp, "dist": dist, "cr": cr, "lat": lat, "lon": lon,
         "thr": [s.throttle for s in samples], "brk": [s.brake for s in samples],
         "abs": [s.abs for s in samples], "tc": [s.tc for s in samples],
         "gear": [s.gear for s in samples], "rpm": [s.rpm for s in samples],
         "shift": [s.shift for s in samples], "yr": [s.yawrate for s in samples],
+        "clu": [s.clutch for s in samples],
     }
+    derive_ext(samples, out)
+    return out
 
 
 def calibrate_yaw(d):
@@ -485,6 +570,320 @@ def calibrate_yaw(d):
     if abs(corr) < 0.6 or not 0.5 <= abs(k) <= 2.0:
         return None
     return k
+
+
+# ------------------------------------------------------- detailed channels --
+# Everything below uses the BeamCoach Telemetry mod's data. Each piece is only reported when the
+# channel actually arrived, so laps recorded without the mod analyse exactly as before.
+
+def _nanfill(a):
+    """Fill NaN gaps by holding the last good value (leading NaNs take the first good one)."""
+    out, last = list(a), None
+    for i, v in enumerate(out):
+        if v == v:
+            last = v
+        elif last is not None:
+            out[i] = last
+    first = next((v for v in out if v == v), None)
+    if first is None:
+        return None
+    return [first if v != v else v for v in out]
+
+
+def _smooth_nan(a, w):
+    f = _nanfill(a)
+    return smooth(f, w) if f else None
+
+
+def _corr_slope(xs, ys):
+    """Correlation and slope of y on x over paired finite values."""
+    sx = sy = sxx = syy = sxy = 0.0
+    n = 0
+    for x, y in zip(xs, ys):
+        if x == x and y == y:
+            sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y
+            n += 1
+    if n < 50:
+        return 0.0, 0.0
+    vx, vy = sxx - sx * sx / n, syy - sy * sy / n
+    if vx <= 1e-9 or vy <= 1e-9:
+        return 0.0, 0.0
+    cov = sxy - sx * sy / n
+    return cov / math.sqrt(vx * vy), cov / vx
+
+
+def _median(vals):
+    v = sorted(x for x in vals if x == x)
+    return v[len(v) // 2] if v else NAN
+
+
+def derive_ext(samples, d):
+    n = d["n"]
+    d["has_ext"] = n > 0 and sum(1 for s in samples if s.ext) > 0.5 * n
+    if not d["has_ext"]:
+        return
+    w = max(1, round(0.1 / d["dt"]))
+    col = lambda name: [getattr(s, name) for s in samples]
+    present = lambda arr: arr is not None and sum(1 for v in arr if v == v) > 0.3 * n
+
+    # true accelerations: pick the sensor axis that matches the path-derived g and fix sign/units
+    def accel(target):
+        best = None
+        for name in ("gx", "gy"):
+            arr = _smooth_nan(col(name), max(1, round(0.25 / d["dt"])))
+            if not arr:
+                continue
+            r, k = _corr_slope(target, arr)
+            if abs(r) > 0.6 and (best is None or abs(r) > abs(best[0])):
+                best = (r, k, arr)
+        if not best:
+            return None
+        r, k, arr = best
+        scale = 1.0 if 0.4 < abs(k) < 2.5 else (G if 4 < abs(k) < 25 else None)
+        if scale is None:
+            return None
+        sign = 1 if k > 0 else -1
+        return [sign * v / scale for v in arr]
+    d["glat"] = accel(d["lat"])
+    d["glon"] = accel(d["lon"])
+
+    # inputs
+    for key, name in (("steer", "steer_deg"), ("steer_in", "steer_in"), ("thr_in", "thr_in"),
+                      ("brk_in", "brk_in"), ("clu_in", "clu_in"), ("boost", "boost"), ("eload", "eng_load")):
+        arr = col(name)
+        d[key] = _smooth_nan(arr, 1) if present(arr) else None
+    if d["steer"]:
+        d["steer"] = smooth(d["steer"], w)
+        r, _ = _corr_slope(d["lat"], d["steer"])
+        d["steer_sign"] = 1 if r >= 0 else -1          # +steer * sign = towards a left (positive-g) corner
+
+    # per-wheel channels
+    for k in ("sr", "sa", "sus", "ang", "ld", "tt"):
+        for wh in WHEELS:
+            arr = col(f"{k}_{wh}")
+            d[f"{k}_{wh}"] = _smooth_nan(arr, w) if present(arr) else None
+    # suspension travel in mm relative to ride height on the straights (+ = compressed)
+    calm = [i for i in range(n) if abs(d["lat"][i]) < 0.1 and abs(d["lon"][i]) < 0.1 and d["sp"][i] > 5]
+    for wh in WHEELS:
+        a = d[f"sus_{wh}"]
+        if a:
+            base = _median([a[i] for i in calm]) if len(calm) > 25 else _median(a)
+            d[f"trav_{wh}"] = [(v - base) * 1000 for v in a]
+        else:
+            d[f"trav_{wh}"] = None
+    # axle balance: mean |front slip angle| - mean |rear slip angle| (deg). + = understeer, - = oversteer
+    sa = [d[f"sa_{wh}"] for wh in WHEELS]
+    if all(sa):
+        d["bal"] = [(abs(sa[0][i]) + abs(sa[1][i])) / 2 - (abs(sa[2][i]) + abs(sa[3][i])) / 2 for i in range(n)]
+        d["sa_front"] = [(abs(sa[0][i]) + abs(sa[1][i])) / 2 for i in range(n)]
+        d["sa_rear"] = [(abs(sa[2][i]) + abs(sa[3][i])) / 2 for i in range(n)]
+    else:
+        d["bal"] = d["sa_front"] = d["sa_rear"] = None
+    # driven wheels: the ones that ever show real wheelspin under throttle
+    driven = []
+    for wh in WHEELS:
+        sr = d[f"sr_{wh}"]
+        if sr and any(sr[i] > 0.08 and d["thr"][i] > 0.5 for i in range(n)):
+            driven.append(wh)
+    d["driven"] = driven
+    # left/right naming check: in corners the outside wheels compress. If they don't, sides are mirrored.
+    tl, tr = d["trav_fl"], d["trav_fr"]
+    if tl and tr:
+        votes = [(tr[i] - tl[i]) * (1 if d["lat"][i] > 0 else -1) for i in range(n) if abs(d["lat"][i]) > 0.5]
+        d["sides_flipped"] = bool(votes) and _median(votes) < 0
+    else:
+        d["sides_flipped"] = False
+
+
+def _rng(a, i, j):
+    return [a[k] for k in range(max(i, 0), min(j, len(a) - 1) + 1) if a[k] == a[k]] if a else []
+
+
+def _peak(a, i, j, absval=True):
+    v = _rng(a, i, j)
+    if not v:
+        return None
+    return max(abs(x) for x in v) if absval else max(v)
+
+
+def _mean(a, i, j, mask=None):
+    v = [a[k] for k in range(max(i, 0), min(j, len(a) - 1) + 1)
+         if a[k] == a[k] and (mask is None or mask(k))] if a else []
+    return sum(v) / len(v) if v else None
+
+
+def _r(x, nd=1):
+    return None if x is None else round(x, nd)
+
+
+def ext_corner_metrics(d, idx, sgn):
+    """Detailed per-corner metrics. idx = (zone_start, turn_in, apex, exit, brake_start)."""
+    if not d.get("has_ext"):
+        return {}
+    zs, i0, apex, ex, bs = idx
+    t, sp, thr, brk = d["t"], d["sp"], d["thr"], d["brk"]
+    out = {}
+    # steering
+    st = d.get("steer")
+    if st:
+        sign = d.get("steer_sign", 1) * sgn       # + = steering into the corner
+        into = [st[i] * sign for i in range(len(st))]
+        out["steer_peak_deg"] = _r(_peak(into, i0, ex, absval=False), 0)
+        out["steer_at_apex_deg"] = _r(into[apex], 0)
+        out["countersteer_s"] = round(time_where(d, i0, ex, lambda i: into[i] < -5), 2)
+        # corrections: reversals of steering direction bigger than 5 deg. A clean corner has one
+        # (wind on, then unwind), so anything beyond that is a correction.
+        rev, direction, ext_v = 0, 0, into[i0]
+        for i in range(i0 + 1, ex + 1):
+            v = into[i]
+            if direction == 0:
+                if abs(v - ext_v) > 5:
+                    direction, ext_v = (1 if v > ext_v else -1), v
+            elif (v - ext_v) * direction > 0:
+                ext_v = v
+            elif abs(v - ext_v) > 5:
+                rev += 1
+                direction, ext_v = -direction, v
+        corr = max(0, rev - 1)
+        out["steer_corrections"] = corr
+        rates = [abs(st[i + 1] - st[i]) / max(t[i + 1] - t[i], 1e-3) for i in range(max(zs, 0), min(ex, len(st) - 1))]
+        out["steer_rate_peak_dps"] = _r(max(rates), 0) if rates else None
+    # balance from slip angles
+    if d.get("bal"):
+        loaded = lambda i: abs(d["lat"][i]) > 0.3
+        out["balance_entry_deg"] = _r(_mean(d["bal"], i0, apex, loaded))
+        out["balance_exit_deg"] = _r(_mean(d["bal"], apex, ex, lambda i: loaded(i) and thr[i] > 0.2))
+        out["front_slip_peak_deg"] = _r(_peak(d["sa_front"], i0, ex))
+        out["rear_slip_peak_deg"] = _r(_peak(d["sa_rear"], i0, ex))
+    if d.get("glat"):
+        out["true_peak_lat_g"] = _r(_peak(d["glat"], i0, ex), 2)
+    # lockups and wheelspin
+    lock_w, spin_w = [], []
+    for wh in WHEELS:
+        sr = d.get(f"sr_{wh}")
+        if not sr:
+            continue
+        if time_where(d, zs, ex, lambda i: brk[i] > 0.1 and sp[i] > 5 and sr[i] < -0.2) > 0.1:
+            lock_w.append(wh.upper())
+        if time_where(d, apex, ex, lambda i: thr[i] > 0.2 and sr[i] > 0.15) > 0.1:
+            spin_w.append(wh.upper())
+    srs = [d.get(f"sr_{wh}") for wh in WHEELS if d.get(f"sr_{wh}")]
+    if srs:
+        out["lockup_s"] = round(time_where(d, zs, ex, lambda i: brk[i] > 0.1 and sp[i] > 5
+                                           and any(a[i] < -0.2 for a in srs)), 2)
+        out["lockup_wheels"] = lock_w
+        out["wheelspin_s"] = round(time_where(d, apex, ex, lambda i: thr[i] > 0.2
+                                              and any(a[i] > 0.15 for a in srs)), 2)
+        out["wheelspin_wheels"] = spin_w
+    # pedals and clutch, exactly as pressed
+    if d.get("brk_in"):
+        out["brake_pedal_peak_pct"] = round(100 * (_peak(d["brk_in"], zs, apex) or 0))
+    if d.get("thr_in"):
+        pick = next((i for i in range(apex, ex + 1) if d["thr_in"][i] > 0.2), None)
+        full = next((i for i in range(pick, ex + 1) if d["thr_in"][i] > 0.9), None) if pick is not None else None
+        out["throttle_0_to_full_s"] = round(t[full] - t[pick], 2) if full is not None else None
+    if d.get("clu_in"):
+        out["clutch_pressed_s"] = round(time_where(d, zs, ex, lambda i: d["clu_in"][i] > 0.3), 2)
+    out["neutral_s"] = round(time_where(d, zs, ex, lambda i: d["gear"][i] == 0 and sp[i] > 5), 2)
+    # engine
+    out["rpm_at_apex"] = round(d["rpm"][apex])
+    if d.get("boost"):
+        out["boost_at_apex"] = _r(d["boost"][apex])
+        out["boost_at_exit"] = _r(d["boost"][ex])
+    # suspension: body roll split front/rear at the apex, dive under braking, biggest compression
+    ipk = max(range(i0, ex + 1), key=lambda i: abs(d["lat"][i]))     # peak cornering load
+    tr = {wh: d.get(f"trav_{wh}") for wh in WHEELS}
+    if all(tr.values()):
+        flip = -1 if d.get("sides_flipped") else 1
+        out_side = 1 if sgn > 0 else -1          # left corner: right side is outside
+        roll = lambda l, r, i: flip * out_side * (r[i] - l[i])
+        out["roll_front_mm"] = round(roll(tr["fl"], tr["fr"], ipk))
+        out["roll_rear_mm"] = round(roll(tr["rl"], tr["rr"], ipk))
+        if bs is not None:
+            imax = max(range(bs, apex + 1), key=lambda i: brk[i])
+            out["dive_mm"] = round((tr["fl"][imax] + tr["fr"][imax]) / 2 - (tr["rl"][imax] + tr["rr"][imax]) / 2)
+        out["max_compression_mm"] = round(max(_peak(tr[wh], zs, ex, absval=False) or 0 for wh in WHEELS))
+    # tyre load share on the outside front at the apex, if the game exposes loads
+    lds = {wh: d.get(f"ld_{wh}") for wh in WHEELS}
+    if all(lds.values()):
+        tot = sum(abs(lds[wh][ipk]) for wh in WHEELS)
+        if tot > 0:
+            flip = d.get("sides_flipped")
+            of = ("fr" if sgn > 0 else "fl") if not flip else ("fl" if sgn > 0 else "fr")
+            out["outside_front_load_pct"] = round(100 * abs(lds[of][ipk]) / tot)
+    return out
+
+
+def ext_stats(d, corners):
+    if not d.get("has_ext"):
+        return {"data_channels": "basic (install the BeamCoach Telemetry mod for full data)"}
+    n = d["n"]
+    sp, thr, brk = d["sp"], d["thr"], d["brk"]
+    out = {"data_channels": "full (BeamCoach Telemetry mod)"}
+    srs = [d.get(f"sr_{wh}") for wh in WHEELS if d.get(f"sr_{wh}")]
+    if srs:
+        out["lockup_total_s"] = round(time_where(d, 0, n, lambda i: brk[i] > 0.1 and sp[i] > 5
+                                                 and any(a[i] < -0.2 for a in srs)), 2)
+        out["wheelspin_total_s"] = round(time_where(d, 0, n, lambda i: thr[i] > 0.2
+                                                    and any(a[i] > 0.15 for a in srs)), 2)
+        out["driven_wheels_seen"] = [w.upper() for w in d.get("driven", [])]
+    if d.get("steer"):
+        out["steer_corrections_total"] = sum(c.get("steer_corrections") or 0 for c in corners)
+        out["steering_wheel_range_deg"] = round(max(abs(v) for v in d["steer"]))
+    bals = [c.get("balance_entry_deg") for c in corners if c.get("balance_entry_deg") is not None]
+    if bals:
+        out["avg_mid_corner_balance_deg"] = round(sum(bals) / len(bals), 1)
+    if d.get("glat"):
+        out["true_peak_lat_g"] = round(max(abs(v) for v in d["glat"]), 2)
+    if d.get("glon"):
+        out["true_peak_decel_g"] = round(max(-v for v in d["glon"]), 2)
+    out["neutral_while_moving_s"] = round(time_where(d, 0, n, lambda i: d["gear"][i] == 0 and sp[i] > 5), 2)
+    if d.get("clu_in"):
+        out["clutch_pressed_s"] = round(time_where(d, 0, n, lambda i: d["clu_in"][i] > 0.3), 2)
+    if d.get("boost"):
+        out["max_boost"] = round(max(d["boost"]), 1)
+    travel = {}
+    for wh in WHEELS:
+        a = d.get(f"trav_{wh}")
+        if a:
+            travel[wh.upper()] = [round(min(a)), round(max(a))]
+    if travel:
+        out["suspension_travel_mm_min_max"] = travel
+    temps = {}
+    for wh in WHEELS:
+        a = d.get(f"tt_{wh}")
+        if a:
+            temps[wh.upper()] = [round(min(a)), round(sum(a) / len(a)), round(max(a))]
+    if temps:
+        out["tyre_temp_c_min_avg_max"] = temps
+    if d.get("sides_flipped"):
+        out["note"] = "left/right wheel labels looked mirrored for this car and were corrected"
+    return out
+
+
+def corner_trace(d, zs, ex, step_s=0.25):
+    """Compact input trace through a corner for the coach: one point every step_s."""
+    if not d.get("has_ext"):
+        return None
+    t = d["t"]
+    idxs, nxt = [], t[zs]
+    for i in range(zs, ex + 1):
+        if t[i] >= nxt:
+            idxs.append(i)
+            nxt = t[i] + step_s
+    d0 = d["dist"][0]
+    tr = {"m": [round(d["dist"][i] - d0) for i in idxs],
+          "kmh": [round(d["sp"][i] * 3.6) for i in idxs],
+          "thr": [round(100 * (d["thr_in"] or d["thr"])[i]) for i in idxs],
+          "brk": [round(100 * (d["brk_in"] or d["brk"])[i]) for i in idxs],
+          "gear": [d["gear"][i] for i in idxs]}
+    if d.get("steer"):
+        tr["steer"] = [round(d["steer"][i] * d.get("steer_sign", 1)) for i in idxs]
+    if d.get("bal"):
+        tr["bal"] = [round(d["bal"][i], 1) for i in idxs]
+    if d.get("glat"):
+        tr["latg"] = [round(d["glat"][i], 2) for i in idxs]
+    return tr
 
 
 def time_where(d, a, b, cond):
@@ -653,6 +1052,10 @@ def summarize(samples, cfg, k_yaw=None):
         next_zs = zones[ci + 1][4] if ci + 1 < len(runs) else None
         c = corner_metrics(d, i0, i1, sgn, zones[ci], next_zs, osteer)
         c["T"] = ci + 1
+        c.update(ext_corner_metrics(d, c["_idx"], sgn))
+        tr = corner_trace(d, c["_idx"][0], c["_idx"][3])
+        if tr:
+            c["_trace"] = tr
         corners.append(c)
     t, n = d["t"], d["n"]
     total_t = t[-1] - t[0]
@@ -683,6 +1086,7 @@ def summarize(samples, cfg, k_yaw=None):
         "oversteer_detection": "on" if k_yaw else "off (yaw data didn't calibrate)",
         "corner_count": len(corners),
     }
+    stats["detailed"] = ext_stats(d, corners)
     return {"stats": stats, "corners": corners, "_d": d, "_k_yaw": k_yaw}
 
 
@@ -783,8 +1187,30 @@ Data you receive (JSON):
 - car_setup_changed_from_default (if present): tuning settings that differ from the car's defaults. Coach the driving;
   only mention setup if a problem clearly can't be fixed by driving.
 
-Limits of the data: no steering angle, no tyre temperatures/slip, no wheel speeds, lateral g is derived from the
-path. Understeer cannot be measured directly - only infer it carefully (e.g. low peak lat g plus long coasting).
+Detailed data (only when stats.detailed.data_channels says "full" - from the BeamCoach Telemetry mod):
+- Per corner: steer_peak_deg / steer_at_apex_deg = steering-wheel angle into the corner (negative = countersteer);
+  steer_corrections = steering reversals beyond the normal wind-on/unwind; countersteer_s; steer_rate_peak_dps.
+  balance_entry_deg / balance_exit_deg = mean front slip angle minus mean rear slip angle while cornering:
+  positive = understeer (fronts sliding more), negative = oversteer. Roughly: under 1 deg neutral, 1-3 mild,
+  over 3 strong. front_slip_peak_deg / rear_slip_peak_deg = peak axle slip angles.
+  lockup_s / lockup_wheels = braking with a wheel over 20% slower than the road; wheelspin_s / wheelspin_wheels =
+  a wheel over 15% faster under throttle after the apex. brake_pedal_peak_pct and throttle_0_to_full_s are raw pedal
+  inputs. clutch_pressed_s and neutral_s show clutch use and coasting in neutral. rpm_at_apex, boost_at_apex/exit
+  (game units, psi on most cars). roll_front_mm / roll_rear_mm = outside minus inside suspension compression at
+  peak cornering load (how the car's roll is shared front/rear); dive_mm = front minus rear compression at peak braking;
+  max_compression_mm = biggest compression vs the lap's typical ride height (kerbs, bumps, bottoming).
+  outside_front_load_pct = share of the car's tyre load on the outside front at peak cornering load (if present).
+  true_peak_lat_g = measured by the car's accelerometer.
+- trace (per corner): one sample every 0.25 s from the start of braking to the exit: m (metres from lap start),
+  kmh, thr and brk (raw pedal %), gear, steer (wheel degrees, + = left), bal (balance as above), latg.
+  Use it to see the exact shape of the inputs - how the brake is released, when steering peaks, whether throttle
+  is squeezed or stabbed.
+- stats.detailed: lap totals for lockups, wheelspin, corrections, average balance, neutral while moving, clutch use,
+  suspension travel range and tyre temperatures (if the game exposes them).
+With detailed data you can diagnose understeer and oversteer directly - say which axle and where, and whether
+it's caused by the driver (entry speed, trail braking, throttle) or the setup (if the same balance shows up
+whatever the inputs). Without it: no steering angle, tyre slip or wheel speeds, lateral g is derived from the path,
+and understeer can only be inferred carefully (e.g. low peak lat g plus long coasting).
 Don't claim more than the numbers support; say when evidence is weak.
 
 How to coach:
@@ -803,12 +1229,16 @@ Format:
 
 def build_prompt(cfg, kind, label, summary, comp=None, prev_focus=None, lap_time=None, best_time=None,
                  tune=None):
+    corners = strip_private(summary["corners"])
+    for c, raw in zip(corners, summary["corners"]):
+        if raw.get("_trace"):
+            c["trace"] = raw["_trace"]
     payload = {
         "driver_context": cfg["driver"],
         "segment": {"type": kind, "label": label, "lap_time_s": lap_time and round(lap_time, 3),
                     "best_lap_time_s": best_time and round(best_time, 3)},
         "stats": summary["stats"],
-        "corners": strip_private(summary["corners"]),
+        "corners": corners,
     }
     if comp:
         payload["comparison"] = comp

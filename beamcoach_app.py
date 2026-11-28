@@ -191,6 +191,8 @@ def selftest():
         ms = struct.Struct("<4s21f")
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         for i in range(40):
+            s.sendto(b'BCT1{"v":1,"si":0.1,"sd":45,"ti":0.5,"bi":0,"sr_fl":-0.02,"sa_fl":1.5,"sus_fl":0.3}',
+                     ("127.0.0.1", app.cfg["ext_port"]))
             s.sendto(og.pack(0, b"beam", 0, 3, 0, 20.0, 3000, 0, 90, .5, 0, 90, 0, 0, .5, 0, 0, b"", b""),
                      ("127.0.0.1", app.cfg["ports"][0]))
             s.sendto(ms.pack(b"BNG1", i, 0, 0, 20, 0, 0, *([0.0] * 15)), ("127.0.0.1", app.cfg["ports"][1]))
@@ -198,6 +200,15 @@ def selftest():
         time.sleep(0.3)
         n = len(app.session.samples)
         assert n > 5, f"telemetry not received ({n} samples)"
+        last = app.session.samples[-1]
+        assert last.ext == 1 and abs(last.steer_deg - 45) < 1e-6, f"mod telemetry not merged: {last}"
+        for _ in range(50):                 # the mod installs in the background
+            if app.mod_status.get("state") != "pending":
+                break
+            time.sleep(0.1)
+        log(f"[selftest] mod: {app.mod_status}")
+        assert app.mod_status.get("state") != "error" or "user folder" in app.mod_status.get("message", ""), \
+            app.mod_status
         info = json.load(urllib.request.urlopen(base + "/api/app", timeout=10))
         assert info["version"] == bc.VERSION
         try:

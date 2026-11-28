@@ -50,7 +50,7 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed
           --name BeamCoach --icon web/icon.ico
-          --add-data "web;web"
+          --add-data "web;web" --add-data "beamng_mod;beamng_mod"
           --collect-all webview
           beamcoach_app.py
 

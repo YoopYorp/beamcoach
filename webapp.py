@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import beamcoach as bc
+import modinstall
 import tune as tn
 
 # packaged exe: files are unpacked to sys._MEIPASS
@@ -92,6 +93,15 @@ class App:
         self._live_lap_key = None
         self._live_dist = 0.0
         self._live_idx = 0
+        self.mod_status = {"state": "pending", "message": "Checking the BeamCoach Telemetry mod..."}
+        threading.Thread(target=self.install_mod, daemon=True).start()
+
+    def install_mod(self):
+        try:
+            self.mod_status = modinstall.install(self.cfg)
+        except Exception as e:          # never stop the app over the optional mod
+            self.mod_status = {"state": "error", "message": f"Mod install failed: {e}"}
+        bc.log(f"[mod] {self.mod_status.get('message')}")
 
     # ----------------------------------------------------------- events --
     def subscribe(self):
@@ -155,15 +165,16 @@ class App:
     def snapshot(self):
         sess = self.session
         og, ms = self.rx.status()
+        ext = self.rx.ext_status()
         with sess.lock:
             if not sess.samples:
-                return {"og": og, "ms": ms}
+                return {"og": og, "ms": ms, "ext": ext}
             s = sess.samples[-1]
             n = len(sess.samples)
             lap_start = sess.lap_start
             best = sess.best_lap()
             lap_n = len(sess.laps) + 1
-        snap = {"og": og, "ms": ms, "spd": round(s.speed * 3.6, 1), "gear": s.gear, "rpm": round(s.rpm),
+        snap = {"og": og, "ms": ms, "ext": ext, "spd": round(s.speed * 3.6, 1), "gear": s.gear, "rpm": round(s.rpm),
                 "thr": round(s.throttle, 2), "brk": round(s.brake, 2), "abs": s.abs, "tc": s.tc,
                 "x": round(s.x, 1), "y": round(s.y, 1), "marked": sess.mark is not None}
         if lap_start is None:
@@ -557,7 +568,7 @@ class App:
     def app_info(self):
         up = self.updater.status() if self.updater else {"current": bc.VERSION, "state": "disabled",
                                                           "packaged": False}
-        return {"version": bc.VERSION, "data_dir": bc.DATA_DIR, "update": up,
+        return {"version": bc.VERSION, "data_dir": bc.DATA_DIR, "update": up, "mod": self.mod_status,
                 "can_quit": bool(self.on_quit), "can_restart": bool(self.on_restart)}
 
     def shutdown(self):
@@ -807,7 +818,7 @@ def main():
     srv = bind_http()
     start_app()
     print(f"BeamCoach {bc.VERSION} web app")
-    print(f"  Telemetry: UDP {APP.cfg['listen_ip']} ports {APP.cfg['ports']}")
+    print(f"  Telemetry: UDP {APP.cfg['listen_ip']} ports {APP.cfg['ports']} + {APP.cfg.get('ext_port')} (BeamCoach mod)")
     print(f"  Dashboard: http://localhost:{HTTP_PORT}")
     print(f"  Data:      {bc.DATA_DIR}")
     user, how = tn.find_user_folder(APP.cfg)

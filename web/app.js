@@ -267,6 +267,7 @@ function onLive(L) {
   state.lastLive = L;
   $("#feed-ms").classList.toggle("ok", !!L.ms);
   $("#feed-og").classList.toggle("ok", !!L.og);
+  $("#feed-ext").classList.toggle("ok", !!L.ext);
   if (L.spd == null) return;
   $("#spd").textContent = Math.round(L.spd);
   $("#gear").textContent = L.gear < 0 ? "R" : L.gear === 0 ? "N" : L.gear;
@@ -617,6 +618,8 @@ async function refreshApp(info) {
   $("#btn-restart").textContent = ready ? `Restart and update to ${u.latest}` : "Restart BeamCoach";
   $("#btn-quit").hidden = !info.can_quit;
   $("#app-data").textContent = `Your sessions, reviews and settings are stored in ${info.data_dir}.`;
+  const m = info.mod || {};
+  $("#app-mod").textContent = (m.message || "") + (m.path ? ` (${m.path})` : "");
   $("#update-banner").hidden = !ready || !info.can_restart;
   if (ready) $("#update-text").textContent = `BeamCoach ${u.latest} is ready. It installs next time you start BeamCoach, or now if you restart.`;
 }
@@ -750,7 +753,7 @@ function connect() {
     if (state.tab === "sessions" && r.session === v.id && r.lap == null && r.state === "done") openSession(v.id);
     if (r.state === "error" && state.tab === "sessions") { const m = $(".lap-review-actions .msg"); if (m) say(m, r.error, true); }
   });
-  es.onerror = () => { $("#feed-ms").classList.remove("ok"); $("#feed-og").classList.remove("ok"); };
+  es.onerror = () => { ["#feed-ms", "#feed-og", "#feed-ext"].forEach(id => $(id).classList.remove("ok")); };
 }
 
 setVoice(recall("voice", false));
