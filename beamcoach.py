@@ -49,7 +49,7 @@ import urllib.request
 from collections import namedtuple
 from datetime import datetime
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("BEAMCOACH_DATA", HERE)
 CONFIG_PATH = os.path.join(DATA_DIR, "beamcoach_config.json")
@@ -974,12 +974,22 @@ def corner_metrics(d, i0, i1, sgn, zone, next_zone_start, osteer):
             exit_idx = max(i1, rebrake - 1)
     coast = time_where(d, pick_from, pickup if pickup is not None else exit_idx,
                        lambda i: thr[i] < 0.05 and brk[i] < 0.05)
-    lifts, runmax = 0, 0.0
+    gear = d["gear"]
+
+    def shifting(i):
+        # a lift for a gear change isn't a lift: look for a gear change from 0.2 s before to 0.6 s after
+        j0, j1 = index_at_time(d, t[i] - 0.2), index_at_time(d, t[i] + 0.6, i)
+        return any(gear[j] != gear[j - 1] for j in range(max(j0, 1), j1 + 1))
+
+    lifts, shifts_on_exit, runmax = 0, 0, 0.0
     if pickup is not None:
         for i in range(pickup, exit_idx + 1):
             runmax = max(runmax, thr[i])
             if runmax > 0.5 and thr[i] < runmax - 0.3:
-                lifts += 1
+                if shifting(i):
+                    shifts_on_exit += 1
+                else:
+                    lifts += 1
                 runmax = thr[i]
 
     o_events, o_peak, o_run, o_entry = 0, 0.0, 0.0, 0
@@ -1017,6 +1027,7 @@ def corner_metrics(d, i0, i1, sgn, zone, next_zone_start, osteer):
         "throttle_pickup_vs_apex_m": round(dist[pickup] - dist[apex]) if pickup is not None else None,
         "throttle_at_exit_pct": round(thr[exit_idx] * 100),
         "lifts_on_exit": lifts,
+        "shift_lifts_on_exit": shifts_on_exit,
         "brake_throttle_overlap_s": round(time_where(d, zone_start, exit_idx,
                                                      lambda i: brk[i] > 0.1 and thr[i] > 0.1), 2),
         "abs_active_s": round(time_where(d, zone_start, exit_idx, lambda i: d["abs"][i]), 2),
@@ -1178,7 +1189,8 @@ Data you receive (JSON):
 - corners: one entry per corner, found where lateral g exceeds a threshold. Distances are metres from lap start.
   brake_point_m = where braking began; trail_brake_s = time braking after turn-in; coast_s = time with neither pedal
   between releasing the brake and picking up throttle; throttle_pickup_vs_apex_m = metres after (+) or before (-) the
-  slowest point; lifts_on_exit = throttle lifts after pickup; oversteer_events = moments the car rotated faster than
+  slowest point; lifts_on_exit = throttle lifts after pickup that weren't for a gear change (shift_lifts_on_exit
+  counts the ones for upshifts, which are normal with a manual gearbox); oversteer_events = moments the car rotated faster than
   its path (heuristic from yaw rate vs path curvature), split into oversteer_entry (before the slowest point) and
   oversteer_exit (after).
 - comparison (if present): this lap vs the driver's best lap, per corner. Positive time = slower than best.

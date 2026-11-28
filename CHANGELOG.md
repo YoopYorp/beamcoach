@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.1
+- Throttle lifts for gear changes no longer count as "lifts on exit". They're counted separately as shift lifts, so manual-gearbox drivers aren't told off for upshifting.
+
 ## 1.4.0
 - New BeamCoach Telemetry mod for BeamNG, installed and kept up to date automatically. It sends exact steering and pedal inputs, true g-forces, and per-wheel slip, slip angle and suspension data.
 - Corner analysis now measures understeer/oversteer directly (front vs rear slip angle), steering corrections and countersteer, lockups and wheelspin by wheel, clutch use and coasting in neutral, rpm and boost at the apex, roll split front/rear and dive under braking.
