@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1F252B">
+<title>BeamCoach</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="#live" aria-label="BeamCoach live">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 22 L13 10 L19 17 L28 6" /><circle cx="28" cy="6" r="2.6"/></svg>
+    BeamCoach
+  </a>
+  <nav aria-label="Main">
+    <a href="#live" data-tab="live">Live</a>
+    <a href="#sessions" data-tab="sessions">Sessions</a>
+    <a href="#tune" data-tab="tune">Tune</a>
+    <a href="#settings" data-tab="settings">Settings</a>
+  </nav>
+  <div class="feeds" aria-live="polite">
+    <span class="feed" id="feed-ms" title="MotionSim: position and motion">Motion</span>
+    <span class="feed" id="feed-og" title="OutGauge: pedals, gear, rpm">Pedals</span>
+  </div>
+</header>
+
+<main>
+<div class="update-banner" id="update-banner" role="status" hidden>
+  <span id="update-text"></span>
+  <button id="btn-update-restart" class="primary">Restart now</button>
+</div>
+<!-- ============================== LIVE ============================== -->
+<section id="tab-live" class="tab" hidden>
+  <div class="live-grid">
+    <div class="timing">
+      <div class="lapline">
+        <span id="lap-no">Out lap</span>
+        <span id="lap-clock" class="clock">-:--.--</span>
+      </div>
+      <div id="delta" class="delta none" aria-live="off">
+        <span id="delta-val">No delta</span>
+        <span id="delta-note" class="delta-note">Mark a start line to start timing</span>
+      </div>
+      <dl class="laptimes">
+        <div><dt>Last</dt><dd id="last-t">-</dd></div>
+        <div><dt>Best</dt><dd id="best-t" class="pb">-</dd></div>
+      </dl>
+      <div class="inputs">
+        <div class="speed"><span id="spd">0</span><small>km/h</small></div>
+        <div class="gear" id="gear" aria-label="Gear">N</div>
+        <div class="pedals">
+          <div class="pedal"><i id="thr-bar" class="thr"></i><span>Throttle</span></div>
+          <div class="pedal"><i id="brk-bar" class="brk"></i><span>Brake</span></div>
+        </div>
+        <div class="aids"><span id="abs-ind">ABS</span><span id="tc-ind">TC</span><span id="rpm">0 rpm</span></div>
+      </div>
+      <p class="tune-line" id="tune-line"><a href="#tune">Attach your tune</a> so reviews know your setup.</p>
+      <div class="actions">
+        <button id="btn-mark" class="primary">Mark start line</button>
+        <button id="btn-review-live">Review last lap</button>
+        <button id="btn-voice" aria-pressed="false">Voice off</button>
+        <button id="btn-new" class="quiet">New session</button>
+      </div>
+      <p id="live-msg" class="msg" role="status"></p>
+    </div>
+
+    <figure class="map-wrap">
+      <canvas id="live-map" aria-label="Track map with your current lap"></canvas>
+      <figcaption>
+        <span class="key"><i class="k-thr"></i>On throttle</span>
+        <span class="key"><i class="k-brk"></i>Braking</span>
+        <span class="key"><i class="k-coast"></i>Coasting</span>
+        <span class="key"><i class="k-best"></i>Best lap</span>
+      </figcaption>
+    </figure>
+
+    <div class="laps-panel">
+      <h2>Laps <span id="session-name" class="sub"></span></h2>
+      <table class="laps" id="live-laps">
+        <thead><tr><th>Lap</th><th>Time</th><th>To best</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="laps-empty" class="empty">Drive across your start/finish line and press <b>Mark start line</b>. Every lap after that is timed and saved.</p>
+    </div>
+
+    <div class="coach-panel">
+      <h2>Coach</h2>
+      <p id="focus" class="focus" hidden></p>
+      <div id="coach-live" class="review"><p class="empty">Finish a lap, then press <b>Review last lap</b>. Claude reads the corner data and tells you where the time is.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ SESSIONS ============================ -->
+<section id="tab-sessions" class="tab" hidden>
+  <div class="sess-grid">
+    <aside class="sess-list">
+      <h2>Sessions</h2>
+      <ul id="sess-ul"></ul>
+    </aside>
+    <div class="sess-detail" id="sess-detail">
+      <p class="empty">Pick a session to see its laps.</p>
+    </div>
+  </div>
+</section>
+
+<!-- =============================== TUNE ============================== -->
+<section id="tab-tune" class="tab" hidden>
+  <div class="tune-grid">
+    <aside class="tune-pick">
+      <h2>Your saved configs</h2>
+      <p class="hint">In BeamNG, tune the car, then save it (Vehicle Config, Save &amp; Load). Saved configs show up here. Re-save the same config after changing settings and BeamCoach picks up the new version from your next lap.</p>
+      <label class="veh-label">Vehicle <select id="veh-select"></select></label>
+      <ul id="cfg-ul" class="cfg-ul"></ul>
+      <p class="hint" id="folder-note"></p>
+    </aside>
+    <div class="tune-main" id="tune-main"><p class="empty">Loading tune</p></div>
+  </div>
+</section>
+
+<!-- ============================ SETTINGS ============================ -->
+<section id="tab-settings" class="tab" hidden>
+  <form id="settings" class="settings" autocomplete="off" novalidate>
+    <fieldset>
+      <legend>Your driving</legend>
+      <p class="hint">Claude gets this with every review. The more specific, the better the coaching.</p>
+      <label>Car <input name="driver.car" placeholder="e.g. ETK 800 Series, stock, sport tyres"></label>
+      <label>Track or map <input name="driver.track_or_map" placeholder="e.g. Hirochi Raceway, full circuit"></label>
+      <label>Type of driving <input name="driver.discipline"></label>
+      <label>Wheel and pedals <input name="driver.inputs"></label>
+      <label>Experience <input name="driver.experience" placeholder="e.g. a year of casual BeamNG, new to track driving"></label>
+      <label>What you want to improve <input name="driver.goal" placeholder="e.g. consistent braking, faster exits"></label>
+    </fieldset>
+    <fieldset>
+      <legend>Claude</legend>
+      <label>API key
+        <input name="anthropic_api_key" type="password" placeholder="sk-ant-...">
+        <span class="hint" id="key-state"></span>
+      </label>
+      <p class="hint">Each job uses the model that suits it. The model is shown under every review.</p>
+      <label>Lap reviews <input name="models.lap" list="model-list"><span class="hint">Sonnet: good analysis, roughly 5 to 10c a review.</span></label>
+      <label>Setup advice <input name="models.tune" list="model-list"><span class="hint">Opus: thinks hardest, for setup changes, roughly 15 to 30c each.</span></label>
+      <label>Automatic lap reviews <input name="models.auto" list="model-list"><span class="hint">Haiku: short notes after every lap, under 1c each.</span></label>
+      <label class="check"><input name="auto_review_every_lap" type="checkbox"> Review every valid lap automatically</label>
+      <datalist id="model-list">
+        <option value="claude-haiku-5-5"><option value="claude-sonnet-5-5"><option value="claude-opus-5-5"><option value="claude-fable-5-2">
+      </datalist>
+    </fieldset>
+    <fieldset>
+      <legend>Detection</legend>
+      <label>Corner threshold (lateral g) <input name="corner_lat_g" type="number" step="0.05" min="0.1" max="1.5"></label>
+      <label>Start line width (m) <input name="start_line_width_m" type="number" step="1" min="5" max="100"></label>
+      <label>Shortest possible lap (s) <input name="min_lap_time_s" type="number" step="1" min="1"></label>
+      <p class="hint" id="ports-note"></p>
+    </fieldset>
+    <fieldset>
+      <legend>BeamNG folders</legend>
+      <p class="hint">Leave blank to find them automatically. The launcher's Manage User Folder button shows where your user folder is.</p>
+      <label>User folder (saved configs) <input name="beamng_user_folder" placeholder="auto"><span class="hint" id="user-found"></span></label>
+      <label>Game folder (for setting names and ranges) <input name="beamng_install_folder" placeholder="auto"><span class="hint" id="install-found"></span></label>
+    </fieldset>
+    <div class="actions"><button class="primary" type="submit">Save settings</button><span id="settings-msg" class="msg" role="status"></span></div>
+  </form>
+  <section class="settings app-box" aria-labelledby="app-h">
+    <fieldset>
+      <legend id="app-h">App</legend>
+      <p id="app-version" class="app-version"></p>
+      <p id="app-update" class="hint"></p>
+      <div class="actions">
+        <button id="btn-check-update">Check for updates</button>
+        <button id="btn-restart" hidden>Restart BeamCoach</button>
+        <button id="btn-quit" class="quiet" hidden>Quit BeamCoach</button>
+        <span id="app-msg" class="msg" role="status"></span>
+      </div>
+      <p class="hint" id="app-data"></p>
+    </fieldset>
+  </section>
+</section>
+</main>
+
+<template id="tpl-detail">
+  <div class="detail-head">
+    <input class="label-input" aria-label="Session name" placeholder="Name this session">
+    <span class="sub when"></span>
+    <button class="quiet danger del">Delete session</button>
+  </div>
+  <div class="lap-chips" role="tablist" aria-label="Laps"></div>
+  <div class="lap-view"></div>
+</template>
+
+<script src="app.js"></script>
+</body>
+</html>

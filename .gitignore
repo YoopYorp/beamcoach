@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+sessions/
+reports/
+tune_cache/
+beamcoach_config.json
+beamcoach.log
