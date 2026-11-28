@@ -179,9 +179,23 @@ def cleanup_old(exe):
                     time.sleep(0.5)
 
 
+def fresh_env():
+    """Environment for starting BeamCoach as a brand-new instance.
+
+    A one-file PyInstaller exe unpacks itself to a temp folder (_MEI...) that's deleted when it exits. A child
+    started with the parent's environment reuses the parent's folder instead of unpacking its own, so once the
+    parent exits the child's web pages and bundled files vanish. PYINSTALLER_RESET_ENVIRONMENT=1 makes the
+    child unpack itself again. BEAMCOACH_FRESH marks that this was done.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEIPASS"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    env["BEAMCOACH_FRESH"] = "1"
+    return env
+
+
 def relaunch(exe, args=()):
     flags = 0
     if os.name == "nt":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     subprocess.Popen([exe, *args], creationflags=flags, close_fds=True,
-                     cwd=os.path.dirname(exe))
+                     cwd=os.path.dirname(exe), env=fresh_env())

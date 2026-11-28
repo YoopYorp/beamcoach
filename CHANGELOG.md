@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.3
+- Fixed: after **Restart** to update, BeamCoach showed "No such file or directory ... index.html" and couldn't find its own files. The restarted copy was reusing the old copy's temporary folder, which Windows deletes when the old copy exits. Restarts now start a completely fresh instance, and a copy started by an older version's restart fixes itself.
+
 ## 1.4.2
 - BeamCoach now tells you when BeamMP has switched the telemetry mod off (BeamMP turns off any mod that isn't on the server's mod list). The Detail light turns red and Settings > App explains what to do.
 - Builds `beamcoach_telemetry.zip` in the data folder, ready for the `Resources/Client` folder of a BeamMP server you run, so the mod is allowed there.

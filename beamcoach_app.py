@@ -235,6 +235,14 @@ def main():
         os._exit(code)
 
     exe = updater.exe_path()
+    # 0. started by an older BeamCoach's restart (1.4.2 and earlier didn't reset PyInstaller's environment), or our
+    #    bundled files are missing: we'd be running out of the old process's temp folder, which is deleted when it
+    #    exits. Start again as a fresh instance that unpacks its own files.
+    bundle_ok = os.path.isdir(os.path.join(getattr(sys, "_MEIPASS", ""), "web"))
+    if exe and os.environ.get("BEAMCOACH_FRESH") != "1" and ("--just-updated" in args or not bundle_ok):
+        log("[start] restarting as a fresh instance")
+        updater.relaunch(exe, args)
+        return
     # 1. first run from Downloads etc: install, then hand over to the installed copy
     if exe and "--no-install" not in args and not same_dir(os.path.dirname(exe), INSTALL_DIR):
         installed = install(exe)
