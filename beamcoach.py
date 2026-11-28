@@ -49,7 +49,7 @@ import urllib.request
 from collections import namedtuple
 from datetime import datetime
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("BEAMCOACH_DATA", HERE)
 CONFIG_PATH = os.path.join(DATA_DIR, "beamcoach_config.json")

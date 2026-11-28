@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.2
+- BeamCoach now tells you when BeamMP has switched the telemetry mod off (BeamMP turns off any mod that isn't on the server's mod list). The Detail light turns red and Settings > App explains what to do.
+- Builds `beamcoach_telemetry.zip` in the data folder, ready for the `Resources/Client` folder of a BeamMP server you run, so the mod is allowed there.
+
 ## 1.4.1
 - Throttle lifts for gear changes no longer count as "lifts on exit". They're counted separately as shift lifts, so manual-gearbox drivers aren't told off for upshifting.
 

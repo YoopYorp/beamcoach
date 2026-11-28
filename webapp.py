@@ -102,6 +102,28 @@ class App:
         except Exception as e:          # never stop the app over the optional mod
             self.mod_status = {"state": "error", "message": f"Mod install failed: {e}"}
         bc.log(f"[mod] {self.mod_status.get('message')}")
+        try:
+            self.mod_status["server_zip"] = modinstall.build_server_zip(
+                os.path.join(bc.DATA_DIR, "beamcoach_telemetry.zip"))
+        except Exception as e:
+            bc.log(f"[mod] couldn't build the server zip: {e}")
+
+    def mod_info(self):
+        info = dict(self.mod_status)
+        if self.rx.ext_status():
+            info["live"] = True
+            info["message"] = "BeamCoach Telemetry mod is sending detailed data."
+            return info
+        try:
+            if modinstall.beammp_blocking(self.cfg):
+                info["blocked"] = True
+                info["message"] = ("BeamMP switched the BeamCoach Telemetry mod off because it isn't on this server's "
+                                   "mod list. Drive in single player for detailed data, or add "
+                                   "beamcoach_telemetry.zip (in the data folder) to your own server's "
+                                   "Resources/Client folder.")
+        except Exception:
+            pass
+        return info
 
     # ----------------------------------------------------------- events --
     def subscribe(self):
@@ -166,15 +188,23 @@ class App:
         sess = self.session
         og, ms = self.rx.status()
         ext = self.rx.ext_status()
+        now = time.monotonic()
+        if not ext and now - getattr(self, "_blk_t", -1e9) > 10:      # check BeamNG's log at most every 10 s
+            self._blk_t = now
+            try:
+                self._blk = modinstall.beammp_blocking(self.cfg)
+            except Exception:
+                self._blk = False
+        blocked = bool(not ext and getattr(self, "_blk", False))
         with sess.lock:
             if not sess.samples:
-                return {"og": og, "ms": ms, "ext": ext}
+                return {"og": og, "ms": ms, "ext": ext, "ext_blocked": blocked}
             s = sess.samples[-1]
             n = len(sess.samples)
             lap_start = sess.lap_start
             best = sess.best_lap()
             lap_n = len(sess.laps) + 1
-        snap = {"og": og, "ms": ms, "ext": ext, "spd": round(s.speed * 3.6, 1), "gear": s.gear, "rpm": round(s.rpm),
+        snap = {"og": og, "ms": ms, "ext": ext, "ext_blocked": blocked, "spd": round(s.speed * 3.6, 1), "gear": s.gear, "rpm": round(s.rpm),
                 "thr": round(s.throttle, 2), "brk": round(s.brake, 2), "abs": s.abs, "tc": s.tc,
                 "x": round(s.x, 1), "y": round(s.y, 1), "marked": sess.mark is not None}
         if lap_start is None:
@@ -568,7 +598,7 @@ class App:
     def app_info(self):
         up = self.updater.status() if self.updater else {"current": bc.VERSION, "state": "disabled",
                                                           "packaged": False}
-        return {"version": bc.VERSION, "data_dir": bc.DATA_DIR, "update": up, "mod": self.mod_status,
+        return {"version": bc.VERSION, "data_dir": bc.DATA_DIR, "update": up, "mod": self.mod_info(),
                 "can_quit": bool(self.on_quit), "can_restart": bool(self.on_restart)}
 
     def shutdown(self):

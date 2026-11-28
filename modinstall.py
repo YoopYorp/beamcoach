@@ -9,6 +9,7 @@ loads like any other unpacked mod. Files are only written when they differ, so B
 
 import os
 import sys
+import zipfile
 
 import tune as tn
 
@@ -67,3 +68,38 @@ def install(cfg):
     if existed:
         return {"state": "updated", "path": dest, "message": "BeamCoach Telemetry mod updated." + note}
     return {"state": "installed", "path": dest, "message": "BeamCoach Telemetry mod installed." + note}
+
+
+def build_server_zip(dest_path):
+    """beamcoach_telemetry.zip for a BeamMP server's Resources/Client folder, so the mod is allowed there."""
+    files = _mod_files()
+    if not files:
+        return None
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    tmp = dest_path + ".tmp"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for rel, src in sorted(files):
+            z.write(src, rel.replace(os.sep, "/"))
+    os.replace(tmp, dest_path)
+    return dest_path
+
+
+def beammp_blocking(cfg):
+    """True if BeamNG's current log shows BeamMP switching the mod off (it isn't on the server's mod list)."""
+    user, _ = tn.find_user_folder(cfg)
+    if not user:
+        return False
+    path = os.path.join(user, "beamng.log")
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - 4_000_000))
+            text = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return False
+    blocked = text.rfind("This mod should not be running: " + MOD_NAME)
+    if blocked < 0:
+        return False
+    # a later return to single player reloads mods; leaving the server shows up as onServerLeave/cleanUpSessionMods
+    left = max(text.rfind("onServerLeave"), text.rfind("cleanUpSessionMods"))
+    return blocked > left

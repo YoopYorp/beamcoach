@@ -268,6 +268,10 @@ function onLive(L) {
   $("#feed-ms").classList.toggle("ok", !!L.ms);
   $("#feed-og").classList.toggle("ok", !!L.og);
   $("#feed-ext").classList.toggle("ok", !!L.ext);
+  $("#feed-ext").classList.toggle("blocked", !!L.ext_blocked);
+  $("#feed-ext").title = L.ext_blocked
+    ? "BeamMP has switched the BeamCoach Telemetry mod off on this server. Drive in single player for detailed data."
+    : "BeamCoach Telemetry mod: steering, tyre slip, suspension, exact inputs";
   if (L.spd == null) return;
   $("#spd").textContent = Math.round(L.spd);
   $("#gear").textContent = L.gear < 0 ? "R" : L.gear === 0 ? "N" : L.gear;
@@ -619,7 +623,7 @@ async function refreshApp(info) {
   $("#btn-quit").hidden = !info.can_quit;
   $("#app-data").textContent = `Your sessions, reviews and settings are stored in ${info.data_dir}.`;
   const m = info.mod || {};
-  $("#app-mod").textContent = (m.message || "") + (m.path ? ` (${m.path})` : "");
+  $("#app-mod").textContent = (m.message || "") + (m.path && !m.blocked && !m.live ? ` (${m.path})` : "");
   $("#update-banner").hidden = !ready || !info.can_restart;
   if (ready) $("#update-text").textContent = `BeamCoach ${u.latest} is ready. It installs next time you start BeamCoach, or now if you restart.`;
 }

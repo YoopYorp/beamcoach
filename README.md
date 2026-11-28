@@ -68,6 +68,8 @@ BeamNG's standard protocols don't send steering, tyre or suspension data, so Bea
 
 From that, every corner gets steering corrections and countersteer, understeer/oversteer balance (front minus rear slip angle), lockups and wheelspin by wheel, clutch use and neutral coasting, roll split front/rear, dive under braking, and a 4 Hz trace of the inputs that goes to the coach.
 
+**BeamMP:** servers switch off any mod that isn't on their mod list, so the mod only runs in single player or on a server that includes it. BeamCoach builds `beamcoach_telemetry.zip` in its data folder for that: put it in your server's `Resources/Client` folder. The Detail light turns red when BeamMP is blocking the mod.
+
 The mod also reports which values your game version and car expose. That list is saved to `beamng_fields.json` in the data folder. To remove the mod, delete `mods/unpacked/beamcoach_telemetry` in your BeamNG user folder.
 
 ### Limits
